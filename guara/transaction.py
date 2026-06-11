@@ -9,7 +9,7 @@ This module has all the transactions.
 
 from typing import Any, Dict
 from guara.it import IAssertion
-from guara.utils import get_transaction_info, is_dry_run, get_retries_on_failure
+from guara.utils import get_transaction_info, is_dry_run, get_retries_on_failure, filter_secret_value, _scrub_secrets_from_message
 from logging import getLogger, Logger
 from guara.abstract_transaction import AbstractTransaction
 
@@ -72,7 +72,6 @@ class Application:
             (Application)
         """
         self._transaction = transaction(self._driver)
-        self._transaction_pool.append(self._transaction)
         transaction_info: str = get_transaction_info(self._transaction)
         LOGGER.info(f"Running transaction '{transaction_info}'")
         for key, value in kwargs.items():
@@ -86,11 +85,15 @@ class Application:
         while retries < retries_on_failure:
             try:
                 self._result = self._transaction.act(**kwargs)
+                self._transaction_pool.append((self._transaction, kwargs))
                 return self
             except Exception as e:
-                LOGGER.error(f"Transaction '{transaction_info}' failed on attempt {retries + 1}")
-                LOGGER.exception(str(e))
                 retries += 1
+                error_message = _scrub_secrets_from_message(str(e), kwargs)
+                LOGGER.error(
+                    f"Transaction '{transaction_info}' failed on attempt {retries + 1}"
+                    f"/{retries_on_failure + 1}: {error_message}"
+                )
                 exception = e
 
         raise exception
@@ -218,13 +221,29 @@ class Application:
 
     def undo(self):
         """
-        Reverts the actions performed by the `do` method when applicable
+        Reverts the actions performed by the ``do`` method when applicable.
+
+        Transactions are reverted in reverse order.  If an individual
+        rollback raises, the error is logged and the remaining
+        transactions are still reverted.
 
         Returns:
             (Application)
         """
         self._transaction_pool.reverse()
-        for transaction in self._transaction_pool:
+        for entry in self._transaction_pool:
+            if isinstance(entry, tuple):
+                transaction, tx_kwargs = entry
+            else:
+                transaction, tx_kwargs = entry, {}
             LOGGER.info(f"Reverting transaction '{transaction.__name__}'")
-            transaction.revert_action()
+            try:
+                transaction.revert_action()
+            except Exception as e:
+                error_message = _scrub_secrets_from_message(str(e), tx_kwargs)
+                LOGGER.error(
+                    f"Error reverting transaction '{transaction.__name__}': "
+                    f"{filter_secret_value(error_message)}"
+                )
+        self._transaction_pool.clear()
         return self

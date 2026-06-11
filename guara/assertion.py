@@ -9,7 +9,7 @@ the assertion logic to be used for validation and testing.
 """
 from typing import Any
 from logging import getLogger, Logger
-from guara.utils import is_dry_run
+from guara.utils import is_dry_run, filter_secret_value
 
 
 LOGGER: Logger = getLogger(__name__)
@@ -55,12 +55,14 @@ class IAssertion:
         if is_dry_run():
             return
         LOGGER.info(f"Asserting '{self.__class__.__name__}'")
+        filtered_actual = filter_secret_value(actual)
+        filtered_expected = filter_secret_value(expected)
         try:
-            self.asserts(actual, expected)
-            LOGGER.info(f" Actual  : {actual}")
-            LOGGER.info(f" Expected: {expected}")
+            self.asserts(filtered_actual, filtered_expected)
+            LOGGER.info(f" Actual  : {filtered_actual}")
+            LOGGER.info(f" Expected: {filtered_expected}")
         except Exception as e:
-            LOGGER.error(f" Actual  : {actual}")
-            LOGGER.error(f" Expected: {expected}")
+            LOGGER.error(f" Actual  : {filtered_actual}")
+            LOGGER.error(f" Expected: {filtered_expected}")
             LOGGER.exception(str(e))
             raise

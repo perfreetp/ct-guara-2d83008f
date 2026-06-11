@@ -58,3 +58,42 @@ def get_transaction_info(transaction: Any) -> str:
         string
     """
     return f"{transaction.__name__}"
+
+
+def filter_secret_value(value: Any) -> Any:
+    """
+    Best-effort scrub: mask dict values whose key contains 'secret'.
+
+    This is used to prevent sensitive data from leaking into log
+    output (assertion logs, retry logs, rollback errors).
+
+    Args:
+        value: (Any): The value to be filtered.
+
+    Returns:
+        (Any) The filtered value with secrets masked.
+    """
+    if isinstance(value, dict):
+        return {
+            k: ("*****" if "secret" in k.lower() else v)
+            for k, v in value.items()
+        }
+    return value
+
+
+def _scrub_secrets_from_message(message: str, kwargs: dict) -> str:
+    """
+    Replace known secret kwarg values in an error/log message with a
+    mask.  Only kwargs whose key contains 'secret' are considered.
+
+    Args:
+        message: (str): The message to scrub.
+        kwargs: (dict): The kwargs that may contain secret values.
+
+    Returns:
+        (str) The message with secret values replaced by '*****'.
+    """
+    for key, value in kwargs.items():
+        if "secret" in key.lower() and value:
+            message = message.replace(str(value), "*****")
+    return message

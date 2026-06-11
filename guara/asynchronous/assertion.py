@@ -10,6 +10,7 @@ the assertion logic to be used for validation and testing.
 
 from typing import Any
 from logging import getLogger, Logger
+from guara.utils import filter_secret_value
 
 
 LOGGER: Logger = getLogger(__name__)
@@ -62,7 +63,7 @@ class IAssertion:
         try:
             await self.asserts(actual, expected)
         except Exception as e:
-            LOGGER.error(f" Actual  : {actual.result}")
-            LOGGER.error(f" Expected: {expected}")
+            LOGGER.error(f" Actual  : {filter_secret_value(actual.result)}")
+            LOGGER.error(f" Expected: {filter_secret_value(expected)}")
             LOGGER.exception(str(e))
             raise
