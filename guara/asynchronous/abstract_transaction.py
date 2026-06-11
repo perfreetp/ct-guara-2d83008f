@@ -9,6 +9,9 @@ handle web transactions in an automated browser.
 """
 
 from typing import Any, NoReturn, Union, Dict
+from logging import getLogger, Logger
+
+LOGGER: Logger = getLogger(__name__)
 
 
 class AbstractTransaction:
@@ -32,6 +35,7 @@ class AbstractTransaction:
             driver: (Any): It is the driver that controls a user-interface.
         """
         self._driver: Any = driver
+        self._reverted: bool = False
 
     async def do(self, **kwargs: Dict[str, Any]) -> Union[Any, NoReturn]:
         """
@@ -47,3 +51,18 @@ class AbstractTransaction:
             NotImplementedError: The method is not implemented in the subclass.
         """
         raise NotImplementedError
+
+    async def undo(self):
+        """
+        Reverts the actions performed by the method `do`
+
+        Returns:
+            (NoReturn)
+        """
+        LOGGER.info(" Nothing to revert")
+
+    async def revert_action(self) -> NoReturn:
+        if self._reverted:
+            return
+        self._reverted = True
+        return await self.undo()

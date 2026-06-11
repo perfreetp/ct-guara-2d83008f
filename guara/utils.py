@@ -47,6 +47,16 @@ def get_retries_on_failure() -> int:
         return 0
 
 
+def mask_kwargs(kwargs: dict) -> dict:
+    masked = {}
+    for key, value in kwargs.items():
+        if "secret" in key.lower():
+            masked[key] = "*****"
+        else:
+            masked[key] = value
+    return masked
+
+
 def get_transaction_info(transaction: Any) -> str:
     """
     Retrieving the information of a transaction.

@@ -7,9 +7,9 @@
 The module that has all of the transactions.
 """
 
-from typing import Any, List, Dict, Coroutine, Union
+from typing import Any, List, Dict
 from guara.asynchronous.it import IAssertion
-from guara.utils import get_transaction_info
+from guara.utils import get_transaction_info, get_retries_on_failure, mask_kwargs
 from logging import getLogger, Logger
 from guara.asynchronous.abstract_transaction import AbstractTransaction
 
@@ -36,9 +36,13 @@ class Application:
         """
         It is the result data of the last transaction.
         """
-        self._coroutines: List[Dict[str, Coroutine[None, None, Union[Any, None]]]] = []
+        self._steps: List[Dict[str, Any]] = []
         """
-        The list of transactions that are performed.
+        The list of steps (transactions and assertions) to be performed.
+        """
+        self._transaction_pool: List[AbstractTransaction] = []
+        """
+        Stores all successfully executed transactions for undo support.
         """
         self._TRANSACTION: str = "transaction"
         """
@@ -47,27 +51,6 @@ class Application:
         self._ASSERTION: str = "assertion"
         """
         Assertion header
-        """
-        self._kwargs: Dict[str, Any] = None
-        """
-        It contains all the necessary data and parameters for the
-        transaction.
-        """
-        self._transaction_name: str = None
-        """
-        The name of the transaction.
-        """
-        self._it: IAssertion = None
-        """
-        The interface of the Assertion
-        """
-        self._expected: Any = None
-        """
-        The expected data
-        """
-        self.__transaction: AbstractTransaction
-        """
-        The web transaction handler
         """
 
     @property
@@ -88,12 +71,31 @@ class Application:
         Returns:
             (Application)
         """
-        self.__transaction = transaction(self._driver)
-        self._kwargs = kwargs
-        self._transaction_name = get_transaction_info(self.__transaction)
-        coroutine: Coroutine[None, None, Any] = self.__transaction.do(**kwargs)
-        self._coroutines.append({self._TRANSACTION: coroutine})
+        instance = transaction(self._driver)
+        self._steps.append(
+            {
+                "type": self._TRANSACTION,
+                "instance": instance,
+                "kwargs": kwargs,
+                "name": get_transaction_info(instance),
+            }
+        )
         return self
+
+    def given(self, transaction: AbstractTransaction, **kwargs: Dict[str, Any]) -> "Application":
+        """
+        Same as the `at` method. Introduced for better readability.
+
+        Performs a transaction.
+
+        Args:
+            transaction: (AbstractTransaction): The web transaction handler.
+            kwargs: (dict): It contains all the necessary data and parameters for the transaction.
+
+        Returns:
+            (Application)
+        """
+        return self.at(transaction, **kwargs)
 
     def when(self, transaction: AbstractTransaction, **kwargs: Dict[str, Any]) -> "Application":
         """
@@ -131,7 +133,7 @@ class Application:
         represent post conditions. Performs a transaction.
 
         Example:
-            given(HasStock).when(SellProduct).so(StockDecreased).preform()
+            given(HasStock).when(SellProduct).so(StockDecreased).perform()
 
         Args:
             transaction: (AbstractTransaction): The web transaction handler.
@@ -154,10 +156,13 @@ class Application:
         Returns:
             (Application)
         """
-        self._it = it()
-        self._expected = expected
-        coroutine: Coroutine[None, None, None] = self._it.validates(self, expected)
-        self._coroutines.append({self._ASSERTION: coroutine})
+        self._steps.append(
+            {
+                "type": self._ASSERTION,
+                "assertion": it(),
+                "expected": expected,
+            }
+        )
         return self
 
     def then(self, it: IAssertion, expected: Any) -> "Application":
@@ -176,53 +181,67 @@ class Application:
 
     async def perform(self) -> "Application":
         """
-        Executing all of the coroutines.
+        Executing all of the steps.
 
         Returns:
             (Application)
         """
-        for index in range(0, len(self._coroutines), 1):
-            if self._coroutines[index].get(self._TRANSACTION):
-                await self.get_transaction(index)
-            if self._coroutines[index].get(self._ASSERTION):
-                await self.get_assertion(index)
-        self._coroutines.clear()
+        try:
+            for step in self._steps:
+                if step["type"] == self._TRANSACTION:
+                    await self._run_transaction(step)
+                elif step["type"] == self._ASSERTION:
+                    await self._run_assertion(step)
+        finally:
+            self._steps.clear()
         return self
 
-    async def get_transaction(self, index: int) -> bool:
-        """
-        Retrieving the transaction from the coroutine.
+    async def _run_transaction(self, step: Dict[str, Any]) -> None:
+        instance: AbstractTransaction = step["instance"]
+        kwargs: Dict[str, Any] = step["kwargs"]
+        name: str = step["name"]
+        safe_kwargs: Dict[str, Any] = mask_kwargs(kwargs)
 
-        Args:
-            index: (int): The index of the current coroutine.
+        LOGGER.info(f"Running transaction '{name}'")
+        for key, value in safe_kwargs.items():
+            LOGGER.info(f" with parameter '{key}' set to '{value}'")
 
-        Returns:
-            (bool)
-        """
-        transaction: Coroutine[None, None, Any] = self._coroutines[index].get(self._TRANSACTION)
-        if transaction:
-            LOGGER.info(f"Running transaction '{self._transaction_name}'")
-            for key, value in self._kwargs.items():
-                if "secret" in key.lower():
-                    value = "*****"
-                LOGGER.info(f" with paramater '{key}' set to '{value}'")
-            self._result = await transaction
-            return True
-        return False
+        retries_on_failure = get_retries_on_failure()
+        exception: Exception = None
+        retries: int = -1
+        while retries < retries_on_failure:
+            try:
+                self._result = await instance.do(**kwargs)
+                self._transaction_pool.append(instance)
+                return
+            except Exception as e:
+                LOGGER.error(f"Transaction '{name}' failed on attempt {retries + 1}")
+                LOGGER.error(str(e))
+                retries += 1
+                exception = e
 
-    async def get_assertion(self, index: int) -> None:
-        """
-        Retrieving the assertion from the coroutine.
+        raise exception
 
-        Args:
-            index: (int): The index of the current coroutine.
-
-        Returns:
-            (None)
-        """
-        LOGGER.info(f"Asserting '{self._it.__name__}'")
+    async def _run_assertion(self, step: Dict[str, Any]) -> None:
+        assertion: IAssertion = step["assertion"]
+        expected: Any = step["expected"]
+        LOGGER.info(f"Asserting '{assertion.__name__}'")
         LOGGER.info(f" Actual  : {self._result}")
-        LOGGER.info(f" Expected: {self._expected}")
-        assertion: Coroutine[None, None, None] = self._coroutines[index].get(self._ASSERTION)
-        if assertion:
-            return await assertion
+        LOGGER.info(f" Expected: {expected}")
+        await assertion.validates(self, expected)
+
+    async def undo(self):
+        """
+        Reverts the actions performed by the `do` method when applicable
+
+        Returns:
+            (Application)
+        """
+        self._transaction_pool.reverse()
+        for transaction in self._transaction_pool:
+            LOGGER.info(f"Reverting transaction '{transaction.__name__}'")
+            try:
+                await transaction.revert_action()
+            except Exception as e:
+                LOGGER.error(f"Rollback failed for '{transaction.__name__}': {e}")
+        return self

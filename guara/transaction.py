@@ -9,7 +9,7 @@ This module has all the transactions.
 
 from typing import Any, Dict
 from guara.it import IAssertion
-from guara.utils import get_transaction_info, is_dry_run, get_retries_on_failure
+from guara.utils import get_transaction_info, is_dry_run, get_retries_on_failure, mask_kwargs
 from logging import getLogger, Logger
 from guara.abstract_transaction import AbstractTransaction
 
@@ -72,12 +72,10 @@ class Application:
             (Application)
         """
         self._transaction = transaction(self._driver)
-        self._transaction_pool.append(self._transaction)
         transaction_info: str = get_transaction_info(self._transaction)
         LOGGER.info(f"Running transaction '{transaction_info}'")
-        for key, value in kwargs.items():
-            if "secret" in key.lower():
-                value = "*****"
+        safe_kwargs: Dict[str, Any] = mask_kwargs(kwargs)
+        for key, value in safe_kwargs.items():
             LOGGER.info(f" with parameter '{key}' set to '{value}'")
 
         retries_on_failure = get_retries_on_failure()
@@ -86,10 +84,11 @@ class Application:
         while retries < retries_on_failure:
             try:
                 self._result = self._transaction.act(**kwargs)
+                self._transaction_pool.append(self._transaction)
                 return self
             except Exception as e:
                 LOGGER.error(f"Transaction '{transaction_info}' failed on attempt {retries + 1}")
-                LOGGER.exception(str(e))
+                LOGGER.error(str(e))
                 retries += 1
                 exception = e
 
@@ -226,5 +225,8 @@ class Application:
         self._transaction_pool.reverse()
         for transaction in self._transaction_pool:
             LOGGER.info(f"Reverting transaction '{transaction.__name__}'")
-            transaction.revert_action()
+            try:
+                transaction.revert_action()
+            except Exception as e:
+                LOGGER.error(f"Rollback failed for '{transaction.__name__}': {e}")
         return self

@@ -28,6 +28,7 @@ class AbstractTransaction:
             driver: (Any): It is the driver that controls the user-interface.
         """
         self._driver: Any = driver
+        self._reverted: bool = False
 
     @property
     def __name__(self) -> property:
@@ -69,6 +70,9 @@ class AbstractTransaction:
         LOGGER.info(" Nothing to revert")
 
     def revert_action(self) -> NoReturn:
+        if self._reverted:
+            return
         if is_dry_run():
             return
+        self._reverted = True
         return self.undo()
